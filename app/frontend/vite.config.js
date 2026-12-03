@@ -9,7 +9,8 @@ export default defineConfig({
     allowedHosts: [
       ".ngrok-free.dev", 
       ".ngrok-free.app", 
-      ".trycloudflare.com"
+      ".trycloudflare.com",
+      "sutmusic.287368172.xyz"
     ],
     proxy: {
       "/api": {

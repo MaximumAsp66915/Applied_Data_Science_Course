@@ -12,11 +12,12 @@
 #   1b. the Local Bot API Server (optional) -> local_bot_api.log
 #   2. the FastAPI webapp      -> webapp.log
 #   3. the frontend build+preview -> frontend.log
-#   4. the cloudflared tunnel  -> cloudflare.log
 #   5. the support bot         -> support_bot.log
-# then tails cloudflare.log for the public *.trycloudflare.com URL and
-# writes it to url.txt. All log files live directly under $APP_DIR, as
-# requested.
+# The frontend preview (127.0.0.1:4173) is the single entry point: it serves
+# the built site and proxies /api to the webapp (127.0.0.1:8000). Both listen
+# on loopback only; the public hostname (PUBLIC_DOMAIN in secrets/.env) is
+# served by nginx on the host, which proxies to 127.0.0.1:4173. All log files
+# live directly under $APP_DIR, as requested.
 #
 # NOTE: the recommendation engine (../engine) is deliberately NOT part of
 # this stack/unit -- it has its own systemd unit (engine/deploy/
@@ -38,16 +39,12 @@ cd "$APP_DIR"
 APP_LOG="$APP_DIR/app.log"
 WEBAPP_LOG="$APP_DIR/webapp.log"
 FRONTEND_LOG="$APP_DIR/frontend.log"
-CLOUDFLARE_LOG="$APP_DIR/cloudflare.log"
 SUPPORT_BOT_LOG="$APP_DIR/support_bot.log"
-URL_FILE="$APP_DIR/url.txt"
 
 : > "$APP_LOG"
 : > "$WEBAPP_LOG"
 : > "$FRONTEND_LOG"
-: > "$CLOUDFLARE_LOG"
 : > "$SUPPORT_BOT_LOG"
-: > "$URL_FILE"
 
 # --- venv: already provisioned on the server, just activate + sync deps ---
 source "$APP_DIR/.venv/bin/activate"
@@ -113,7 +110,7 @@ else
 fi
 
 # 2) FastAPI webapp
-nohup uvicorn webapp.main:app --host 0.0.0.0 --port 8000 --reload >> "$WEBAPP_LOG" 2>&1 &
+nohup uvicorn webapp.main:app --host 127.0.0.1 --port 8000 --reload >> "$WEBAPP_LOG" 2>&1 &
 PIDS+=("$!")
 
 
@@ -125,12 +122,8 @@ PIDS+=("$!")
     export NODE_OPTIONS="--dns-result-order=ipv4first"
     npm install >> "$FRONTEND_LOG" 2>&1 && \
     npm run build >> "$FRONTEND_LOG" 2>&1 && \
-    exec npm run preview >> "$FRONTEND_LOG" 2>&1
+    exec npm run preview -- --host 127.0.0.1 --port 4173 >> "$FRONTEND_LOG" 2>&1
 ) &
-PIDS+=("$!")
-
-# 4) Cloudflare quick tunnel, pointed at the frontend preview server
-nohup cloudflared tunnel --protocol quic --url http://localhost:4173 >> "$CLOUDFLARE_LOG" 2>&1 &
 PIDS+=("$!")
 
 # 5) Support bot (search / report / info companion, controller/bot/bots/
@@ -142,23 +135,6 @@ PIDS+=("$!")
 #    already has that value if the local server just wrote it in.
 nohup python run_support_bot.py >> "$SUPPORT_BOT_LOG" 2>&1 &
 PIDS+=("$!")
-
-# --- Wait for cloudflared to print the public URL, then record it (both
-#     url.txt, for humans/CI, and .env's PUBLIC_DOMAIN, for the webapp --
-#     see deploy/update_domain.sh; webapp/config.py's get_public_domain()
-#     re-reads .env on every call so this lands without a webapp restart) ---
-(
-    for _ in $(seq 1 60); do
-        url=$(grep -Eo 'https://[a-zA-Z0-9.-]+\.trycloudflare\.com' "$CLOUDFLARE_LOG" | head -n1 || true)
-        if [ -n "$url" ]; then
-            echo "$url" > "$URL_FILE"
-            "$APP_DIR/deploy/update_domain.sh" >> "$APP_LOG" 2>&1
-            break
-        fi
-        sleep 2
-    done
-) &
-# PIDS+=("$!") ## Better to comment it due to rate limit and else 
 
 # --- Supervise: if any of the four main processes dies, tear everything
 #     down and exit non-zero so systemd restarts the whole stack together ---
